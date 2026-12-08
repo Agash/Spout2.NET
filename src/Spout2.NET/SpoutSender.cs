@@ -126,14 +126,12 @@ public sealed unsafe partial class SpoutSender : IDisposable
             texture.NativePointer,
             nameof(texture)
         );
-        return Publish(
-            description,
-            shared =>
-                SharedTextures.Copy(
-                    Device,
-                    (ID3D11Texture2D*)shared,
-                    (ID3D11Texture2D*)texture.NativePointer
-                )
+        return Publish(description, shared =>
+            SharedTextures.Copy(
+                Device,
+                (ID3D11Texture2D*)shared,
+                (ID3D11Texture2D*)texture.NativePointer
+            )
         );
     }
 
@@ -162,15 +160,13 @@ public sealed unsafe partial class SpoutSender : IDisposable
             Height = (uint)height,
             Format = (Windows.Win32.Graphics.Dxgi.Common.DXGI_FORMAT)format,
         };
-        return Publish(
-            frame,
-            _ =>
-                copier.Copy(
-                    _sharedD3D12!.Pointer,
-                    D3D12_RESOURCE_STATES.D3D12_RESOURCE_STATE_COMMON,
-                    (ID3D12Resource*)texture.Resource,
-                    (D3D12_RESOURCE_STATES)texture.State
-                )
+        return Publish(frame, _ =>
+            copier.Copy(
+                _sharedD3D12!.Pointer,
+                D3D12_RESOURCE_STATES.D3D12_RESOURCE_STATE_COMMON,
+                (ID3D12Resource*)texture.Resource,
+                (D3D12_RESOURCE_STATES)texture.State
+            )
         );
     }
 
@@ -200,28 +196,25 @@ public sealed unsafe partial class SpoutSender : IDisposable
             Height = (uint)height,
             Format = (Windows.Win32.Graphics.Dxgi.Common.DXGI_FORMAT)SpoutFormat.Bgra8Unorm,
         };
-        return Publish(
-            frame,
-            _ =>
+        return Publish(frame, _ =>
+        {
+            if (!_glLink!.TryLock())
             {
-                if (!_glLink!.TryLock())
-                {
-                    throw new SpoutException("The shared texture could not be locked for OpenGL.");
-                }
-
-                try
-                {
-                    gl.Blit(texture, _glLink.Texture, width, height, flip);
-
-                    // Finished before the texture goes back to Direct3D, whose wait comes next.
-                    GL.glFinish();
-                }
-                finally
-                {
-                    _glLink.Unlock();
-                }
+                throw new SpoutException("The shared texture could not be locked for OpenGL.");
             }
-        );
+
+            try
+            {
+                gl.Blit(texture, _glLink.Texture, width, height, flip);
+
+                // Finished before the texture goes back to Direct3D, whose wait comes next.
+                GL.glFinish();
+            }
+            finally
+            {
+                _glLink.Unlock();
+            }
+        });
     }
 
     /// <summary>

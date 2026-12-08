@@ -57,8 +57,7 @@ internal static unsafe class SharedTextures
     // those 32 bits.
     public static uint ShareHandleOf(ComPtr<ID3D11Texture2D> texture)
     {
-        using ComPtr<IDXGIResource> resource =
-            texture.As<IDXGIResource>()
+        using ComPtr<IDXGIResource> resource = texture.As<IDXGIResource>()
             ?? throw new SpoutException("The shared texture is not a DXGI resource.");
         HANDLE handle;
         resource.Pointer->GetSharedHandle(&handle);

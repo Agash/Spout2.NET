@@ -57,25 +57,19 @@ public sealed class SenderReceiverTests
         Receive(receiver, frame => Assert.IsTrue(frame.IsNew));
 
         Assert.IsFalse(receiver.HasNewFrame);
-        Receive(
-            receiver,
-            frame =>
-            {
-                Assert.IsFalse(frame.IsNew);
-                Assert.IsFalse(frame.SenderChanged);
-            }
-        );
+        Receive(receiver, frame =>
+        {
+            Assert.IsFalse(frame.IsNew);
+            Assert.IsFalse(frame.SenderChanged);
+        });
 
         Assert.IsTrue(sender.Send(texture.D3D11()));
         Assert.IsTrue(receiver.HasNewFrame);
-        Receive(
-            receiver,
-            frame =>
-            {
-                Assert.IsTrue(frame.IsNew);
-                Assert.AreEqual(2, frame.FrameNumber);
-            }
-        );
+        Receive(receiver, frame =>
+        {
+            Assert.IsTrue(frame.IsNew);
+            Assert.AreEqual(2, frame.FrameNumber);
+        });
     }
 
     [TestMethod]
@@ -163,19 +157,16 @@ public sealed class SenderReceiverTests
             Assert.IsTrue(sender.Send(large.D3D11()));
         }
 
-        Receive(
-            receiver,
-            frame =>
-            {
-                Assert.IsTrue(frame.SenderChanged);
-                Assert.AreEqual(128, frame.Width);
-                Assert.AreEqual(72, frame.Height);
-                CollectionAssert.AreEqual(
-                    Gpu.Pattern(2, 128, 72),
-                    Gpu.Read(device, frame.Texture.NativePointer)
-                );
-            }
-        );
+        Receive(receiver, frame =>
+        {
+            Assert.IsTrue(frame.SenderChanged);
+            Assert.AreEqual(128, frame.Width);
+            Assert.AreEqual(72, frame.Height);
+            CollectionAssert.AreEqual(
+                Gpu.Pattern(2, 128, 72),
+                Gpu.Read(device, frame.Texture.NativePointer)
+            );
+        });
     }
 
     [TestMethod]
@@ -196,13 +187,11 @@ public sealed class SenderReceiverTests
 
         Assert.AreEqual(1, sender.FrameNumber);
         using SpoutReceiver receiver = new(device, new() { SenderName = name });
-        Receive(
-            receiver,
-            received =>
-                CollectionAssert.AreEqual(
-                    Gpu.Pattern(7, Width, Height),
-                    Gpu.Read(device, received.Texture.NativePointer)
-                )
+        Receive(receiver, received =>
+            CollectionAssert.AreEqual(
+                Gpu.Pattern(7, Width, Height),
+                Gpu.Read(device, received.Texture.NativePointer)
+            )
         );
 
         // A frame disposed unpublished is discarded: the count and the content stay.
@@ -306,13 +295,11 @@ public sealed class SenderReceiverTests
         using (lease)
         {
             Assert.IsTrue(sender.Send(second.D3D11()));
-            Receive(
-                receiver,
-                frame =>
-                    CollectionAssert.AreEqual(
-                        Gpu.Pattern(2, Width, Height),
-                        Gpu.Read(device, frame.Texture.NativePointer)
-                    )
+            Receive(receiver, frame =>
+                CollectionAssert.AreEqual(
+                    Gpu.Pattern(2, Width, Height),
+                    Gpu.Read(device, frame.Texture.NativePointer)
+                )
             );
             Assert.AreEqual(1, lease!.FrameNumber);
             CollectionAssert.AreEqual(
@@ -336,22 +323,19 @@ public sealed class SenderReceiverTests
         using ComPtr<ID3D11Texture2D> target = Gpu.CreateTexture(device, Width, Height);
         using ComPtr<ID3D11Texture2D> wrongSize = Gpu.CreateTexture(device, 32, 32);
 
-        Receive(
-            receiver,
-            frame =>
+        Receive(receiver, frame =>
+        {
+            frame.CopyTo(target.D3D11());
+            try
             {
-                frame.CopyTo(target.D3D11());
-                try
-                {
-                    frame.CopyTo(wrongSize.D3D11());
-                    Assert.Fail("A destination of another size was accepted.");
-                }
-                catch (ArgumentException)
-                {
-                    // Expected: a ref struct cannot be captured by Assert.Throws.
-                }
+                frame.CopyTo(wrongSize.D3D11());
+                Assert.Fail("A destination of another size was accepted.");
             }
-        );
+            catch (ArgumentException)
+            {
+                // Expected: a ref struct cannot be captured by Assert.Throws.
+            }
+        });
         CollectionAssert.AreEqual(Gpu.Pattern(3, Width, Height), Gpu.Read(device, target.Address));
     }
 
