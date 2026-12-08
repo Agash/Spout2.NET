@@ -67,8 +67,8 @@ public sealed unsafe partial class SpoutDevice : IDisposable
             }
 
             AdapterLuid = adapterLuid ?? DxgiLuid(device);
-            AdapterName =
-                GetAdapters().FirstOrDefault(a => a.Luid == AdapterLuid).Name ?? string.Empty;
+            AdapterName = GetAdapters().FirstOrDefault(a => a.Luid == AdapterLuid).Name
+                ?? string.Empty;
             LogCreated(Api, AdapterName, AdapterLuid);
         }
         catch
@@ -155,8 +155,7 @@ public sealed unsafe partial class SpoutDevice : IDisposable
         ILoggerFactory? loggerFactory = null
     )
     {
-        GL gl =
-            GL.Load()
+        GL gl = GL.Load()
             ?? throw new SpoutException(
                 "The current OpenGL context has no WGL_NV_DX_interop2, which Spout shares OpenGL textures through."
             );
@@ -380,8 +379,7 @@ public sealed unsafe partial class SpoutDevice : IDisposable
 
     private static long DxgiLuid(ComPtr<ID3D11Device> device)
     {
-        using ComPtr<IDXGIDevice> dxgi =
-            device.As<IDXGIDevice>()
+        using ComPtr<IDXGIDevice> dxgi = device.As<IDXGIDevice>()
             ?? throw new SpoutException("The device is not a DXGI device.");
         IDXGIAdapter* adapter;
         dxgi.Pointer->GetAdapter(&adapter);
