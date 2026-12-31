@@ -1,39 +1,39 @@
+#pragma warning disable IDE0130 // Registrations are in the namespace of IServiceCollection, where they are found without a using directive.
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Spout2.NET;
 
-// Service registration lives in the namespace of IServiceCollection, as the framework's own does, so it
-// is found without a using directive.
-#pragma warning disable IDE0130
 namespace Microsoft.Extensions.DependencyInjection;
 
-#pragma warning restore IDE0130
-
-/// <summary>Registers Spout2.NET with a service collection.</summary>
+/// <summary>Registers Spout with a service collection.</summary>
 public static class SpoutServiceCollectionExtensions
 {
     /// <summary>
-    /// Adds a <see cref="SpoutDevice"/> on a GPU, made with the application's logger factory and
-    /// disposed with the container, and a <see cref="SpoutFactory"/> on it with the application's
-    /// <see cref="TimeProvider"/>. An application that already has a Direct3D device registers its own
-    /// <see cref="SpoutDevice"/> (<see cref="SpoutDevice.FromD3D11Device"/>) before calling this.
+    /// Adds a <see cref="SpoutD3D11Device"/> for the application's senders and receivers, with the container's
+    /// <see cref="ILoggerFactory"/> and <see cref="TimeProvider"/>. An application with a graphics device of its own
+    /// registers the Spout device for that one instead.
     /// </summary>
     /// <param name="services">The service collection.</param>
-    /// <param name="adapterLuid">The GPU's LUID, or null for the system's default GPU.</param>
-    /// <returns>The service collection.</returns>
+    /// <param name="adapter">The GPU, or null for the system's default one.</param>
+    /// <returns>The same collection, for further calls.</returns>
     public static IServiceCollection AddSpout(
         this IServiceCollection services,
-        long? adapterLuid = null
+        SpoutAdapter? adapter = null
     )
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddSingleton(provider =>
-            SpoutDevice.Create(adapterLuid, provider.GetService<ILoggerFactory>())
+            SpoutD3D11Device.Create(
+                adapter,
+                new SpoutDeviceOptions
+                {
+                    LoggerFactory = provider.GetService<ILoggerFactory>()
+                        ?? NullLoggerFactory.Instance,
+                    TimeProvider = provider.GetService<TimeProvider>() ?? TimeProvider.System,
+                }
+            )
         );
-        services.TryAddSingleton(provider => new SpoutFactory(
-            provider.GetRequiredService<SpoutDevice>(),
-            provider.GetService<TimeProvider>()
-        ));
         return services;
     }
 }

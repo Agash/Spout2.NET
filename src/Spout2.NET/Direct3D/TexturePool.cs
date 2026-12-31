@@ -1,49 +1,59 @@
-using System.Collections.Concurrent;
-using Windows.Win32.Graphics.Direct3D11;
+using Spout2.NET.Native;
 
 namespace Spout2.NET.Direct3D;
 
-// Receiver-owned textures for retained frames, reused while the sender's size and format stay the
-// same. A lease may outlive the receiver, so a return after disposal releases the texture instead.
-internal sealed class TexturePool(SpoutDevice device) : IDisposable
+// The textures frames are copied to, used again while the sender's size and format stay the same. A copy may
+// outlive the receiver, so one that comes back after disposal is released.
+internal sealed class TexturePool<TTexture>(SpoutDevice<TTexture> device) : IDisposable
+    where TTexture : struct
 {
-    // Retained frames usually sit in a short queue (an encoder's), so a few per size suffice.
+    // Copies usually wait in a short queue, an encoder's for example.
     private const int MaxPooled = 8;
 
-    private readonly ConcurrentBag<ComPtr<ID3D11Texture2D>> _free = [];
-    private (int Width, int Height, SpoutFormat Format) _shape;
     private readonly Lock _gate = new();
+    private readonly Stack<FrameTexture<TTexture>> _free = new();
+    private FrameShape _shape;
     private bool _disposed;
 
-    public ComPtr<ID3D11Texture2D> Rent(int width, int height, SpoutFormat format)
+    public FrameTexture<TTexture> Rent(FrameShape shape)
     {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_shape != (width, height, format))
+            if (_shape != shape)
             {
-                Drain();
-                _shape = (width, height, format);
+                Clear();
+                _shape = shape;
             }
-            else if (_free.TryTake(out ComPtr<ID3D11Texture2D>? texture))
+            else if (_free.TryPop(out FrameTexture<TTexture>? texture))
             {
                 return texture;
             }
         }
 
-        // Copies a Direct3D 12 application reads are opened there by their DXGI shared handle.
-        return device.Api == SpoutGraphicsApi.Direct3D12
-            ? SharedTextures.CreateShared(device, width, height, format, out _)
-            : SharedTextures.CreateCopyTarget(device, width, height, format);
+        // Another API opens the copy by its shared handle.
+        return device.NeedsSharedTextures
+            ? FrameTexture<TTexture>.CreateShared(device, shape, shaderWritable: false)
+            : new FrameTexture<TTexture>(
+                device,
+                device.Direct3D.CreateTexture(
+                    shape.Describe(
+                        D3D11_BIND_FLAG.D3D11_BIND_RENDER_TARGET
+                            | D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE
+                    )
+                ),
+                shape,
+                0
+            );
     }
 
-    public void Return(ComPtr<ID3D11Texture2D> texture, int width, int height, SpoutFormat format)
+    public void Return(FrameTexture<TTexture> texture)
     {
         lock (_gate)
         {
-            if (!_disposed && _shape == (width, height, format) && _free.Count < MaxPooled)
+            if (!_disposed && _shape == texture.Shape && _free.Count < MaxPooled)
             {
-                _free.Add(texture);
+                _free.Push(texture);
                 return;
             }
         }
@@ -56,13 +66,13 @@ internal sealed class TexturePool(SpoutDevice device) : IDisposable
         lock (_gate)
         {
             _disposed = true;
-            Drain();
+            Clear();
         }
     }
 
-    private void Drain()
+    private void Clear()
     {
-        while (_free.TryTake(out ComPtr<ID3D11Texture2D>? texture))
+        while (_free.TryPop(out FrameTexture<TTexture>? texture))
         {
             texture.Dispose();
         }

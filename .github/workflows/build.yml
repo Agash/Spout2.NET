@@ -43,9 +43,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: |
-            10.0.x
-            11.0.x
+          dotnet-version: 11.0.x
 
       - name: Restore
         run: dotnet restore Spout2.NET.slnx
@@ -53,9 +51,7 @@ jobs:
       - name: Check formatting
         if: matrix.format
         run: |
-          # Sequential: the .NET 11 RC1 SDK's parallel tool restore attaches one package's commands to
-          # another and fails the restore.
-          dotnet tool restore --disable-parallel
+          dotnet tool restore
           dotnet csharpier check .
 
       - name: Build
@@ -63,8 +59,7 @@ jobs:
 
       # The upstream Spout SDK as a separate process, which the interop tests exchange frames with.
       - name: Build the Spout SDK peer
-        shell: pwsh
-        run: ./tests/SpoutPeer/build.ps1 -Arch ${{ matrix.arch }}
+        run: dotnet run eng/BuildSpoutPeer.cs -- ${{ matrix.arch }}
 
       - name: Test
         run: >-
@@ -73,21 +68,8 @@ jobs:
 
       - name: Summarize coverage
         if: always()
-        shell: pwsh
-        run: |
-          $report = Get-ChildItem -Recurse -Filter coverage.cobertura.xml | Select-Object -First 1
-          if (-not $report) { '### Coverage (${{ matrix.rid }})', '', 'No report was produced.' | Add-Content $env:GITHUB_STEP_SUMMARY; exit 0 }
-          [xml]$xml = Get-Content $report.FullName
-          $lines = [double]$xml.coverage.'line-rate'
-          $branches = [double]$xml.coverage.'branch-rate'
-          @(
-            '### Coverage (${{ matrix.rid }})'
-            ''
-            '| Metric | Covered | Total | Rate |'
-            '| --- | ---: | ---: | ---: |'
-            "| Lines | $($xml.coverage.'lines-covered') | $($xml.coverage.'lines-valid') | $($lines.ToString('P1')) |"
-            "| Branches | $($xml.coverage.'branches-covered') | $($xml.coverage.'branches-valid') | $($branches.ToString('P1')) |"
-          ) | Add-Content $env:GITHUB_STEP_SUMMARY
+        shell: bash
+        run: dotnet run eng/MergeCoverage.cs -- TestResults coverage.cobertura.xml "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage report
         if: always()
@@ -95,7 +77,7 @@ jobs:
         with:
           name: coverage-${{ matrix.rid }}
           if-no-files-found: warn
-          path: "**/coverage.cobertura.xml"
+          path: coverage.cobertura.xml
 
       # IsAotCompatible only runs the analyzers. Publishing and running a real program is what proves
       # the library works as Native AOT.
@@ -124,9 +106,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: |
-            10.0.x
-            11.0.x
+          dotnet-version: 11.0.x
 
       - name: Pack
         run: dotnet pack src/Spout2.NET/Spout2.NET.csproj -c Release -o ${{ env.NuGetDirectory }}

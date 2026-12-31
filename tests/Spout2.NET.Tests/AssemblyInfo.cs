@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
-// Spout is Windows-only; so are its tests.
-[assembly: SupportedOSPlatform("windows6.1")]
+// Every library called is part of Windows.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+[assembly: SupportedOSPlatform("windows10.0.17134")]

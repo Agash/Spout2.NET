@@ -1,41 +1,39 @@
 namespace Spout2.NET.Protocol;
 
-// Spout's frame count: a named semaphore ("<sender>_Count_Semaphore") created with a count of 1.
-// A sender adds one per frame by taking a count and giving two back; anyone reads the count by
-// taking one and giving one back, which reports the count before the give. The count is therefore
-// the number of frames published, and 0 means the sender does not count frames.
-internal sealed class FrameCounter : IDisposable
+// A sender's frame count: a named semaphore that starts at 1 and that the sender raises by one with every frame.
+// Whoever wants the count takes one and gives it back, which tells the count in between: the number of frames. A
+// sender that does not count leaves it at 0.
+internal sealed class FrameCounter(string sender) : IDisposable
 {
-    private readonly Semaphore _semaphore;
+    private const int Attempts = 16;
 
-    private FrameCounter(Semaphore semaphore) => _semaphore = semaphore;
+    // Whoever is first makes it, as in the SDK.
+    private readonly Semaphore _semaphore = new(
+        initialCount: 1,
+        int.MaxValue,
+        SpoutName.CountSemaphore(sender)
+    );
 
-    // Opens the sender's counter, creating it when this side is first, as both SDK ends do.
-    public static FrameCounter OpenOrCreate(string sender) =>
-        new(new Semaphore(1, int.MaxValue, SpoutName.CountSemaphore(sender)));
+    public void Publish() => _ = _semaphore.Release();
 
-    // Publishes one frame. Returns false when the count could not be taken, which only happens when
-    // another process is between its take and give.
-    public bool Increment()
+    // The number of frames so far, or null for a sender that does not count them. A count can be one too low while
+    // another receiver reads it, so it can step back, and only a higher one is a new frame.
+    public long? Read()
     {
-        if (!_semaphore.WaitOne(0))
+        SpinWait spin = default;
+        for (int attempt = 0; attempt < Attempts; attempt++)
         {
-            return false;
+            if (_semaphore.WaitOne(0))
+            {
+                int count = _semaphore.Release();
+                return count > 0 ? count : null;
+            }
+
+            // The only one there is is with another receiver: the sender has counted nothing.
+            spin.SpinOnce(sleep1Threshold: -1);
         }
 
-        _semaphore.Release(2);
-        return true;
-    }
-
-    // The number of frames published so far, or -1 when it could not be read.
-    public long Read()
-    {
-        if (!_semaphore.WaitOne(0))
-        {
-            return -1;
-        }
-
-        return _semaphore.Release(1);
+        return null;
     }
 
     public void Dispose() => _semaphore.Dispose();

@@ -12,8 +12,10 @@ artifacts/
 # VS/Rider per-user launch profiles
 **/Properties/launchSettings.json
 
+## Generator output before post-processing
+generate/.cache/
+
 ## Native build output
-native/build/
 *.dll
 *.lib
 *.exp

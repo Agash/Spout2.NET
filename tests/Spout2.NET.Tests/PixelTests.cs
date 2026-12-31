@@ -1,257 +1,172 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
-using Microsoft.Extensions.DependencyInjection;
+using Spout2.NET.Tests.Support;
 
 namespace Spout2.NET.Tests;
 
-// Frames to and from CPU memory, and the clock and registration that come with a factory.
+/// <summary>Frames to and from CPU memory.</summary>
 [TestClass]
+[OSCondition(OperatingSystems.Windows)]
 public sealed class PixelTests
 {
-    private const int Width = 64;
-    private const int Height = 48;
+    private const int Width = 40;
+    private const int Height = 24;
 
     [TestMethod]
     [DataRow(SpoutFormat.Bgra8Unorm)]
+    [DataRow(SpoutFormat.Bgra8UnormSrgb)]
+    [DataRow(SpoutFormat.Bgrx8Unorm)]
     [DataRow(SpoutFormat.Rgba8Unorm)]
+    [DataRow(SpoutFormat.Rgba8UnormSrgb)]
+    [DataRow(SpoutFormat.Rgb10A2Unorm)]
+    [DataRow(SpoutFormat.Rgba16Unorm)]
     [DataRow(SpoutFormat.Rgba16Float)]
     [DataRow(SpoutFormat.Rgba32Float)]
-    public void SendPixels_ThenCopyPixelsTo_RoundTripsTheBytes(SpoutFormat format)
+    public void EveryFormat_ArrivesAsItWasSent(SpoutFormat format)
     {
-        using SpoutDevice device = Gpu.Device();
-        string name = Gpu.UniqueName("pixels");
-        using SpoutSender sender = new(name, device);
-        byte[] pixels = Pattern(format);
-        Assert.IsTrue(sender.SendPixels(pixels, Width, Height, format));
-        Assert.AreEqual(1, sender.FrameNumber);
+        using var application = D3D11Application.Create();
+        using SpoutSender<D3D11Texture> sender = application.Device.CreateSender(
+            SenderNames.Create($"{format}")
+        );
+        using SpoutReceiver<D3D11Texture> receiver = Receiver(application, sender);
+        byte[] pixels = Draw(format);
+        Assert.IsTrue(sender.TrySendPixels(pixels, Width, Height, format));
+        Assert.AreEqual(format, Listed.Sender(sender.Name).Format);
+        receiver.Receive((in frame) => Assert.AreEqual(format, frame.Format));
+        Assert.AreSequenceEqual(pixels, receiver.ReceivePixels());
 
-        using SpoutReceiver receiver = new(device, new() { SenderName = name });
-        Assert.AreEqual(SpoutReceiveResult.Received, receiver.TryReceive(out SpoutFrame frame));
-        using (frame)
-        {
-            Assert.AreEqual(format, frame.Format);
-            byte[] received = new byte[pixels.Length];
-            Assert.AreEqual(pixels.Length, frame.CopyPixelsTo(received));
-            CollectionAssert.AreEqual(pixels, received);
-        }
+        // And from a texture of the format.
+        D3D11Texture texture = application.CreateTexture(Width, Height, format);
+        application.Write(texture, pixels);
+        Assert.IsTrue(sender.TrySend(texture));
+        Assert.AreSequenceEqual(pixels, receiver.ReceivePixels());
     }
 
     [TestMethod]
-    public void Pixels_AtPaddedStrides_KeepEachRowInPlace()
+    public void RowsWithPadding_KeepTheirPlace()
     {
-        using SpoutDevice device = Gpu.Device();
-        string name = Gpu.UniqueName("stride");
-        using SpoutSender sender = new(name, device);
-        int row = Width * 4;
-        int sendStride = row + 12;
-        byte[] packed = Pattern(SpoutFormat.Bgra8Unorm);
-        byte[] padded = new byte[(sendStride * (Height - 1)) + row];
+        const int Row = Width * 4;
+        const int SendStride = Row + 12;
+        const int ReadStride = Row + 64;
+        using var application = D3D11Application.Create();
+        using SpoutSender<D3D11Texture> sender = application.Device.CreateSender(
+            SenderNames.Create("stride")
+        );
+        byte[] picture = Picture.Draw(1, Width, Height);
+
+        // The last Row has no padding.
+        byte[] padded = new byte[(SendStride * (Height - 1)) + Row];
         for (int y = 0; y < Height; y++)
         {
-            packed.AsSpan(y * row, row).CopyTo(padded.AsSpan(y * sendStride));
+            picture.AsSpan(y * Row, Row).CopyTo(padded.AsSpan(y * SendStride));
         }
 
-        Assert.IsTrue(sender.SendPixels(padded, Width, Height, SpoutFormat.Bgra8Unorm, sendStride));
-
-        using SpoutReceiver receiver = new(device, new() { SenderName = name });
-        Assert.AreEqual(SpoutReceiveResult.Received, receiver.TryReceive(out SpoutFrame frame));
-        using (frame)
+        Assert.IsTrue(
+            sender.TrySendPixels(padded, Width, Height, SpoutFormat.Bgra8Unorm, SendStride)
+        );
+        using SpoutReceiver<D3D11Texture> receiver = Receiver(application, sender);
+        byte[] read = new byte[(ReadStride * (Height - 1)) + Row];
+        read.AsSpan().Fill(0xEE);
+        receiver.Receive((in frame) => frame.CopyPixelsTo(read, ReadStride));
+        for (int y = 0; y < Height; y++)
         {
-            int readStride = row + 64;
-            byte[] read = new byte[(readStride * (Height - 1)) + row];
-            read.AsSpan().Fill(0xEE);
-            Assert.AreEqual(read.Length, frame.CopyPixelsTo(read, readStride));
-            for (int y = 0; y < Height; y++)
-            {
-                CollectionAssert.AreEqual(
-                    packed.AsSpan(y * row, row).ToArray(),
-                    read.AsSpan(y * readStride, row).ToArray(),
-                    $"Row {y}."
-                );
-                if (y < Height - 1)
-                {
-                    Assert.IsLessThan(
-                        0,
-                        read.AsSpan((y * readStride) + row, readStride - row)
-                            .IndexOfAnyExcept((byte)0xEE),
-                        $"The padding after row {y} is left alone."
-                    );
-                }
-            }
+            Assert.AreSequenceEqual(
+                picture.AsSpan(y * Row, Row).ToArray(),
+                read.AsSpan(y * ReadStride, Row).ToArray(),
+                string.Create(CultureInfo.InvariantCulture, $"Row {y}.")
+            );
         }
+
+        Assert.IsFalse(
+            read.AsSpan(Row, ReadStride - Row).ContainsAnyExcept((byte)0xEE),
+            "The padding is the caller's."
+        );
     }
 
     [TestMethod]
-    public void CopyPixelsTo_OnAKeptFrame_ReadsTheCopy()
+    public void MemoryThatDoesNotFit_IsRefused()
     {
-        using SpoutDevice device = Gpu.Device();
-        string name = Gpu.UniqueName("lease");
-        using SpoutSender sender = new(name, device);
-        byte[] first = Pattern(SpoutFormat.Bgra8Unorm);
-        Assert.IsTrue(sender.SendPixels(first, Width, Height, SpoutFormat.Bgra8Unorm));
-
-        using SpoutReceiver receiver = new(device, new() { SenderName = name });
-        SpoutFrameLease lease;
-        Assert.AreEqual(SpoutReceiveResult.Received, receiver.TryReceive(out SpoutFrame frame));
-        using (frame)
-        {
-            lease = frame.Retain();
-        }
-
-        using (lease)
-        {
-            // The sender moves on; the kept frame does not.
-            byte[] second = [.. first.Select(static b => (byte)~b)];
-            Assert.IsTrue(sender.SendPixels(second, Width, Height, SpoutFormat.Bgra8Unorm));
-            byte[] read = new byte[first.Length];
-            Assert.AreEqual(read.Length, lease.CopyPixelsTo(read));
-            CollectionAssert.AreEqual(first, read);
-        }
-    }
-
-    [TestMethod]
-    public void Pixels_RefuseShortBuffersAndUnsizedFormats()
-    {
-        using SpoutDevice device = Gpu.Device();
-        string name = Gpu.UniqueName("refuse");
-        using SpoutSender sender = new(name, device);
-        byte[] pixels = Pattern(SpoutFormat.Bgra8Unorm);
+        using var application = D3D11Application.Create();
+        using SpoutSender<D3D11Texture> sender = application.Device.CreateSender(
+            SenderNames.Create("short")
+        );
+        byte[] picture = Picture.Draw(1, Width, Height);
         _ = Assert.ThrowsExactly<ArgumentException>(() =>
-            sender.SendPixels(pixels.AsSpan(1), Width, Height, SpoutFormat.Bgra8Unorm)
+            sender.TrySendPixels(picture.AsSpan(1), Width, Height, SpoutFormat.Bgra8Unorm)
         );
         _ = Assert.ThrowsExactly<ArgumentOutOfRangeException>(() =>
-            sender.SendPixels(pixels, Width, Height, SpoutFormat.Bgra8Unorm, (Width * 4) - 1)
+            sender.TrySendPixels(picture, Width, Height, SpoutFormat.Bgra8Unorm, (Width * 4) - 1)
         );
         _ = Assert.ThrowsExactly<ArgumentException>(() =>
-            sender.SendPixels(pixels, Width, Height, SpoutFormat.Unknown)
+            sender.TrySendPixels(picture, Width, Height, (SpoutFormat)61)
         );
-        Assert.IsFalse(sender.IsPublished, "Nothing refused reaches the registry.");
+        Assert.IsNull(sender.Info);
 
-        Assert.IsTrue(sender.SendPixels(pixels, Width, Height, SpoutFormat.Bgra8Unorm));
-        using SpoutReceiver receiver = new(device, new() { SenderName = name });
-        Assert.AreEqual(SpoutReceiveResult.Received, receiver.TryReceive(out SpoutFrame frame));
-        using (frame)
-        {
-            byte[] tooShort = new byte[pixels.Length - 1];
-            bool refused = false;
-            try
-            {
-                _ = frame.CopyPixelsTo(tooShort);
-            }
-            catch (ArgumentException)
-            {
-                refused = true;
-            }
-
-            Assert.IsTrue(refused, "A destination one byte short is refused.");
-        }
-    }
-
-    [TestMethod]
-    public void Receiver_StampsFramesOnItsClock()
-    {
-        using SpoutDevice device = Gpu.Device();
-        string name = Gpu.UniqueName("clock");
-        using SpoutSender sender = new(name, device);
-        Assert.IsTrue(
-            sender.SendPixels(
-                Pattern(SpoutFormat.Bgra8Unorm),
-                Width,
-                Height,
-                SpoutFormat.Bgra8Unorm
-            )
-        );
-        FixedClock clock = new(TimeSpan.FromSeconds(42));
-        using SpoutReceiver receiver = new(
-            device,
-            new() { SenderName = name, TimeProvider = clock }
-        );
-        Assert.AreEqual(SpoutReceiveResult.Received, receiver.TryReceive(out SpoutFrame frame));
-        using (frame)
-        {
-            Assert.AreEqual(42_000_000_000, frame.ObservedAtNanoseconds);
-        }
-    }
-
-    [TestMethod]
-    public void AddSpout_RegistersADeviceAndAFactoryOnTheApplicationsClock()
-    {
-        FixedClock clock = new(TimeSpan.FromSeconds(7));
-        ServiceCollection services = new();
-        _ = services.AddSingleton<TimeProvider>(clock);
-        _ = services.AddSpout();
-        using (ServiceProvider provider = services.BuildServiceProvider())
-        {
-            SpoutFactory factory = provider.GetRequiredService<SpoutFactory>();
-            SpoutDevice device = provider.GetRequiredService<SpoutDevice>();
-            Assert.AreSame(device, factory.Device);
-            Assert.AreSame(clock, factory.TimeProvider);
-
-            string name = Gpu.UniqueName("factory");
-            using SpoutSender sender = factory.CreateSender(name);
-            Assert.IsTrue(
-                sender.SendPixels(
-                    Pattern(SpoutFormat.Bgra8Unorm),
-                    Width,
-                    Height,
-                    SpoutFormat.Bgra8Unorm
+        Assert.IsTrue(sender.TrySendPixels(picture, Width, Height, SpoutFormat.Bgra8Unorm));
+        using SpoutReceiver<D3D11Texture> receiver = Receiver(application, sender);
+        receiver.Receive(
+            (in frame) =>
+                Frames.Refuses<SpoutFrame<D3D11Texture>, ArgumentException>(frame, static taken =>
+                    taken.CopyPixelsTo(new byte[taken.PixelsLength - 1])
                 )
-            );
-
-            // A receiver from the factory follows the active sender, which another test may have
-            // moved; this one names its sender and keeps the factory's clock.
-            using SpoutReceiver receiver = factory.CreateReceiver(
-                new() { SenderName = name, TimeProvider = factory.TimeProvider }
-            );
-            Assert.AreEqual(SpoutReceiveResult.Received, receiver.TryReceive(out SpoutFrame frame));
-            using (frame)
-            {
-                Assert.AreEqual(7_000_000_000, frame.ObservedAtNanoseconds);
-            }
-        }
+        );
     }
 
-    // Distinct bytes at every position. Float formats hold small finite values, whose bits round-trip.
-    private static byte[] Pattern(SpoutFormat format)
+    [TestMethod]
+    public void CopyTo_ATextureOfAnotherFormat_IsRefused()
     {
-        int size = format switch
+        using var application = D3D11Application.Create();
+        using SpoutSender<D3D11Texture> sender = application.Device.CreateSender(
+            SenderNames.Create("format")
+        );
+        Assert.IsTrue(sender.TrySend(application.Draw(1, Width, Height)));
+
+        // Direct3D ignores such a copy without a word.
+        D3D11Texture other = application.CreateTexture(Width, Height, SpoutFormat.Rgba8Unorm);
+        D3D11Texture sameFamily = application.CreateTexture(
+            Width,
+            Height,
+            SpoutFormat.Bgra8UnormSrgb
+        );
+        using SpoutReceiver<D3D11Texture> receiver = Receiver(application, sender);
+        receiver.Receive(
+            (in frame) =>
+            {
+                Frames.Refuses<SpoutFrame<D3D11Texture>, ArgumentException>(frame, taken =>
+                    taken.CopyTo(other)
+                );
+                frame.CopyTo(sameFamily);
+            }
+        );
+        Assert.AreSequenceEqual(Picture.Draw(1, Width, Height), application.Read(sameFamily));
+    }
+
+    private static SpoutReceiver<D3D11Texture> Receiver(
+        D3D11Application application,
+        SpoutSender<D3D11Texture> sender
+    ) => application.Device.CreateReceiver(new SpoutReceiverOptions { SenderName = sender.Name });
+
+    // Floating point gets small numbers: a copy need not keep the bits of a NaN.
+    private static byte[] Draw(SpoutFormat format)
+    {
+        const int Samples = Width * Height * 4;
+        return format switch
         {
-            SpoutFormat.Rgba32Float => 16,
-            SpoutFormat.Rgba16Float => 8,
-            _ => 4,
+            SpoutFormat.Rgba16Float => ToBytes(
+                Enumerable.Range(0, Samples).Select(static i => (Half)(i % 997 / 1024f))
+            ),
+            SpoutFormat.Rgba32Float => ToBytes(
+                Enumerable.Range(0, Samples).Select(static i => i % 4093 / 4096f)
+            ),
+            SpoutFormat.Rgba16Unorm => ToBytes(
+                Enumerable.Range(0, Samples).Select(static i => (ushort)(i * 77))
+            ),
+            _ => Picture.Draw(1, Width, Height),
         };
-        byte[] pixels = new byte[Width * Height * size];
-        if (format is SpoutFormat.Rgba16Float)
-        {
-            Span<Half> halves = MemoryMarshal.Cast<byte, Half>(pixels);
-            for (int i = 0; i < halves.Length; i++)
-            {
-                halves[i] = (Half)((i % 997) / 1024f);
-            }
-        }
-        else if (format is SpoutFormat.Rgba32Float)
-        {
-            Span<float> floats = MemoryMarshal.Cast<byte, float>(pixels);
-            for (int i = 0; i < floats.Length; i++)
-            {
-                floats[i] = (i % 4093) / 4096f;
-            }
-        }
-        else
-        {
-            for (int i = 0; i < pixels.Length; i++)
-            {
-                pixels[i] = (byte)((i * 31) + (i / 251));
-            }
-        }
-
-        return pixels;
     }
 
-    // A clock stopped at one instant.
-    private sealed class FixedClock(TimeSpan at) : TimeProvider
-    {
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-
-        public override long GetTimestamp() => at.Ticks;
-    }
+    private static byte[] ToBytes<T>(IEnumerable<T> values)
+        where T : unmanaged =>
+        // SAFETY: the values are numbers, without padding.
+        unsafe(MemoryMarshal.AsBytes<T>(values.ToArray())).ToArray();
 }

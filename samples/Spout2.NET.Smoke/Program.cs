@@ -1,64 +1,67 @@
-// Spout2.NET under Native AOT: a sender and a receiver in one process, through the public API only.
-// CI publishes this with PublishAot and runs it; a non-zero exit fails the build.
+// A sender and a receiver in one program, which CI publishes with Native AOT and runs. It fails with exit code 1.
+using System.Globalization;
 using System.Runtime.Versioning;
 using Spout2.NET;
 
-[assembly: SupportedOSPlatform("windows6.1")]
+[assembly: SupportedOSPlatform("windows10.0.17134")]
 
-// A GPU where there is one; CI runners have only the software rasterizer.
-System.Collections.Immutable.ImmutableArray<SpoutAdapter> adapters = SpoutDevice.GetAdapters();
-SpoutAdapter adapter = adapters.FirstOrDefault(static a => !a.IsSoftware) is { Luid: not 0 } gpu
-    ? gpu
-    : adapters[0];
-using SpoutDevice device = SpoutDevice.Create(adapter.Luid);
-Console.WriteLine($"device: {device.AdapterName}");
+using var device = SpoutD3D11Device.Create();
+Console.WriteLine($"Device: {device.Adapter.Name}");
 
-string name = $"Spout2.NET smoke {Environment.ProcessId}";
-using SpoutSender sender = new(name, device);
-if (!sender.TryBeginFrame(64, 32, SpoutFormat.Bgra8Unorm, out SpoutSenderFrame frame))
+using SpoutSender<D3D11Texture> sender = device.CreateSender(
+    string.Create(CultureInfo.InvariantCulture, $"Smoke {Environment.ProcessId}")
+);
+sender.WriteMetadata("smoke"u8);
+byte[] picture = [.. Enumerable.Range(0, 64 * 32 * 4).Select(static index => (byte)(index * 7))];
+if (!sender.TrySendPixels(picture, 64, 32, SpoutFormat.Bgra8Unorm))
 {
-    return Fail("the shared texture was busy");
+    return Fail("The shared texture is busy.");
+}
+
+if (SpoutSenders.Find(sender.Name) != sender.Info)
+{
+    return Fail("The sender is not listed.");
+}
+
+using SpoutReceiver<D3D11Texture> receiver = device.CreateReceiver(
+    new SpoutReceiverOptions { SenderName = sender.Name }
+);
+if (!receiver.TryReceive(out SpoutFrame<D3D11Texture> frame))
+{
+    return Fail($"There is no frame: {receiver.State}.");
 }
 
 using (frame)
 {
-    frame.Publish();
-}
-
-sender.WriteMetadata("smoke"u8);
-if (!SpoutSenders.TryGet(name, out SpoutSenderInfo info) || info.Width != 64 || info.Height != 32)
-{
-    return Fail("the sender is not in the registry");
-}
-
-using SpoutReceiver receiver = new(device, new() { SenderName = name });
-if (receiver.TryReceive(out SpoutFrame received) != SpoutReceiveResult.Received)
-{
-    return Fail("no frame");
-}
-
-using (received)
-{
-    if (received.Width != 64 || received.FrameNumber != 1 || !received.IsNew)
+    byte[] received = new byte[frame.PixelsLength];
+    frame.CopyPixelsTo(received);
+    if (frame is not { Width: 64, Height: 32, Number: 1, IsNew: true })
     {
-        return Fail($"frame {received.Width}x{received.Height} #{received.FrameNumber}");
+        return Fail(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Frame {frame.Number} is {frame.Width}x{frame.Height}."
+            )
+        );
+    }
+
+    if (!received.AsSpan().SequenceEqual(picture))
+    {
+        return Fail("The picture is another.");
     }
 }
 
 Span<byte> metadata = stackalloc byte[8];
-_ = receiver.ReadMetadata(metadata);
-if (!metadata.StartsWith("smoke\0"u8))
+if (!receiver.TryReadMetadata(metadata, out _) || !metadata.StartsWith("smoke\0"u8))
 {
-    return Fail("metadata");
+    return Fail("The metadata is another.");
 }
 
-Console.WriteLine(
-    $"ok: {name} {info.Width}x{info.Height} {info.Format}, {SpoutSenders.GetAll().Length} sender(s)"
-);
+Console.WriteLine($"Received a frame of \"{sender.Name}\".");
 return 0;
 
-static int Fail(string what)
+static int Fail(string reason)
 {
-    Console.Error.WriteLine($"FAIL: {what}");
+    Console.Error.WriteLine(reason);
     return 1;
 }

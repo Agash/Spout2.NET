@@ -5,43 +5,41 @@ namespace Spout2.NET.Protocol;
 
 // The registry every Spout application shares (spoutSenderNames in the SDK):
 //
-// - "SpoutSenderNames": MaxSenders slots of 256 bytes, each a NUL-terminated sender name, sorted
-//   byte-wise and ended by the first empty slot.
-// - "ActiveSenderName": 256 bytes, the name receivers follow when not given one.
-// - "<sender>": the sender's SharedTextureInfo. The map exists while the sender's process holds it,
-//   so a name whose map cannot be opened belongs to a sender that is gone, and is pruned.
+// - "SpoutSenderNames": slots of 256 bytes with the names of the senders, sorted, up to the first empty one.
+// - "ActiveSenderName": the name receivers follow when they are not given one.
+// - "<sender>": the sender's record. It is there while the sender's process holds it, so a name without one belongs
+//   to a sender that is gone, and is taken out.
 //
-// A named map lives only while some process has it open, so the two registry maps are opened once
-// and held for the process's lifetime, as every SDK application holds them through its
-// spoutSenderNames object. Opening and closing them per call would let a write vanish with the handle.
+// A map lives only while some process has it open, so the first two are opened once and held.
 internal static class SenderRegistry
 {
+    public const string SettingsKey = @"Software\Leading Edge\Spout";
+
     private const int DefaultMaxSenders = 64;
 
     // Spout Settings can raise the limit; every application reads the same value.
-    public static int MaxSenders { get; } = ReadMaxSenders();
+    private static readonly int _maxSenders = ReadMaxSenders();
 
-    private static readonly Lazy<SharedMemory> s_registry = new(() =>
-        SharedMemory.CreateOrOpen(SpoutName.RegistryMap, MaxSenders * SpoutName.MaxLength)
+    private static readonly Lazy<SharedMemory> _names = new(static () =>
+        SharedMemory.CreateOrOpen(SpoutName.RegistryMap, _maxSenders * SpoutName.SlotLength)
     );
 
-    private static readonly Lazy<SharedMemory> s_active = new(() =>
-        SharedMemory.CreateOrOpen(SpoutName.ActiveSenderMap, SpoutName.MaxLength)
+    private static readonly Lazy<SharedMemory> _active = new(static () =>
+        SharedMemory.CreateOrOpen(SpoutName.ActiveSenderMap, SpoutName.SlotLength)
     );
 
     public static List<string> GetNames()
     {
-        SharedMemory registry = s_registry.Value;
-        using SharedMemory.Lock held = registry.Acquire();
+        using SharedMemory.Lock held = _names.Value.Acquire();
         if (!held.IsHeld)
         {
             return [];
         }
 
-        List<string> names = ReadNames(held.Bytes);
-        if (names.RemoveAll(static name => !Exists(name)) > 0)
+        List<string> names = Read(held.Bytes);
+        if (names.RemoveAll(static name => !SharedMemoryView.Exists(name)) > 0)
         {
-            WriteNames(names, held.Bytes);
+            Write(names, held.Bytes);
         }
 
         return names;
@@ -49,33 +47,32 @@ internal static class SenderRegistry
 
     public static bool Contains(string name) => GetNames().Contains(name, StringComparer.Ordinal);
 
-    // Adds a sender's name and makes it the active sender, as the SDK does when a sender starts.
+    // Adds a sender and makes it the active one, as the SDK does when a sender starts.
     public static void Register(string name)
     {
-        SharedMemory registry = s_registry.Value;
-        using (SharedMemory.Lock held = registry.Acquire())
+        using (SharedMemory.Lock held = _names.Value.Acquire())
         {
             if (!held.IsHeld)
             {
-                throw new SpoutException("The Spout sender registry is busy.");
+                throw new SpoutException("The registry of Spout senders is busy.");
             }
 
-            List<string> names = ReadNames(held.Bytes);
-            names.RemoveAll(static name => !Exists(name));
+            List<string> names = Read(held.Bytes);
+            _ = names.RemoveAll(static known => !SharedMemoryView.Exists(known));
             if (names.Contains(name, StringComparer.Ordinal))
             {
-                throw new SpoutException($"A Spout sender named \"{name}\" already exists.");
+                throw new SpoutException($"There is a Spout sender named \"{name}\" already.");
             }
 
-            if (names.Count >= SlotCount(held.Bytes))
+            if (names.Count >= Slots(held.Bytes))
             {
                 throw new SpoutException(
-                    $"The Spout sender registry is full ({names.Count} senders)."
+                    $"The registry of Spout senders is full: it holds {names.Count}."
                 );
             }
 
             names.Add(name);
-            WriteNames(names, held.Bytes);
+            Write(names, held.Bytes);
         }
 
         SetActive(name);
@@ -83,55 +80,46 @@ internal static class SenderRegistry
 
     public static void Release(string name)
     {
-        SharedMemory registry = s_registry.Value;
-        using SharedMemory.Lock held = registry.Acquire();
+        using SharedMemory.Lock held = _names.Value.Acquire();
         if (!held.IsHeld)
         {
             return;
         }
 
-        List<string> names = ReadNames(held.Bytes);
+        List<string> names = Read(held.Bytes);
         if (!names.Remove(name))
         {
             return;
         }
 
-        WriteNames(names, held.Bytes);
+        Write(names, held.Bytes);
 
-        // The SDK hands the active slot to the first remaining sender when the active one leaves.
-        if (names.Count > 0 && (GetActiveName() == name || names.Count == 1))
+        // The SDK makes the first of those left the active one.
+        if (names.Count > 0 && (names.Count == 1 || GetActive(current: null) == name))
         {
             SetActive(names[0]);
         }
     }
 
-    // The active sender, if it still exists.
-    public static string? GetActive()
-    {
-        string? name = GetActiveName();
-        return name is not null && Exists(name) ? name : null;
-    }
-
-    // The active sender's name for a receiver that reads its info next, which finds a sender that
-    // has gone: current, the sender it is connected to, is handed back while it stays active, so the
-    // name is not decoded for every frame.
+    // The active sender's name, whether or not the sender is still there. The current name is handed back while it
+    // stays active, so a receiver makes no string for every frame.
     public static string? GetActive(string? current)
     {
-        using SharedMemory.Lock held = s_active.Value.Acquire();
+        using SharedMemory.Lock held = _active.Value.Acquire();
         if (!held.IsHeld)
         {
-            return null;
+            return current;
         }
 
-        ReadOnlySpan<byte> slot = held.Bytes[..SpoutName.MaxLength];
+        ReadOnlySpan<byte> slot = held.Bytes[..SpoutName.SlotLength];
         return current is not null && SpoutName.Holds(slot, current)
             ? current
-            : SpoutName.Decode(slot);
+            : SpoutName.Read(slot);
     }
 
     public static bool TrySetActive(string name)
     {
-        if (!GetNames().Contains(name, StringComparer.Ordinal))
+        if (!Contains(name))
         {
             return false;
         }
@@ -140,47 +128,38 @@ internal static class SenderRegistry
         return true;
     }
 
-    public static bool TryReadInfo(string name, out SharedTextureInfo info)
+    // A sender's record. A sender is there once it has stated a size.
+    public static bool TryRead(string name, out SenderRecord record)
     {
-        info = default;
-        return SharedMemory.TryRead(
-            name,
-            MemoryMarshal.AsBytes(new Span<SharedTextureInfo>(ref info))
-        );
-    }
+        using var view = SharedMemoryView.Open(name, SenderRecord.Size);
 
-    private static bool Exists(string name) => SharedMemory.Exists(name);
-
-    private static string? GetActiveName()
-    {
-        using SharedMemory.Lock held = s_active.Value.Acquire();
-        return held.IsHeld ? SpoutName.Decode(held.Bytes[..SpoutName.MaxLength]) : null;
+        // SAFETY: a record is plain numbers and bytes, and every value of them is one.
+        record = view.IsOpen ? unsafe(MemoryMarshal.Read<SenderRecord>(view.Bytes)) : default;
+        return record is { Width: > 0 and <= int.MaxValue, Height: > 0 and <= int.MaxValue };
     }
 
     private static void SetActive(string name)
     {
-        using SharedMemory.Lock held = s_active.Value.Acquire();
+        using SharedMemory.Lock held = _active.Value.Acquire();
         if (held.IsHeld)
         {
-            SpoutName.Write(name, held.Bytes[..SpoutName.MaxLength]);
+            SpoutName.Write(name, held.Bytes[..SpoutName.SlotLength]);
         }
     }
 
-    // Another application may have created the registry with a different limit; the map's view is
-    // at least what it asked for, so the smaller of the two bounds the slots.
-    private static int SlotCount(ReadOnlySpan<byte> registry) =>
-        Math.Min(MaxSenders, registry.Length / SpoutName.MaxLength);
+    // Whoever made the map may have had another limit.
+    private static int Slots(ReadOnlySpan<byte> registry) =>
+        Math.Min(_maxSenders, registry.Length / SpoutName.SlotLength);
 
-    private static List<string> ReadNames(ReadOnlySpan<byte> registry)
+    private static List<string> Read(ReadOnlySpan<byte> registry)
     {
         List<string> names = [];
-        int slots = SlotCount(registry);
-        for (int i = 0; i < slots; i++)
+        for (int slot = 0; slot < Slots(registry); slot++)
         {
-            string? name = SpoutName.Decode(
-                registry.Slice(i * SpoutName.MaxLength, SpoutName.MaxLength)
-            );
-            if (name is null)
+            if (
+                SpoutName.Read(registry.Slice(slot * SpoutName.SlotLength, SpoutName.SlotLength))
+                is not { } name
+            )
             {
                 break;
             }
@@ -191,25 +170,27 @@ internal static class SenderRegistry
         return names;
     }
 
-    private static void WriteNames(List<string> names, Span<byte> registry)
+    private static void Write(List<string> names, Span<byte> registry)
     {
-        names.Sort(SpoutName.CompareOrdinalBytes);
-        int slots = SlotCount(registry);
-        int count = Math.Min(names.Count, slots);
-        for (int i = 0; i < count; i++)
+        names.Sort(SpoutName.CompareBytes);
+        int slots = Slots(registry);
+        for (int slot = 0; slot < Math.Min(names.Count, slots); slot++)
         {
-            SpoutName.Write(names[i], registry.Slice(i * SpoutName.MaxLength, SpoutName.MaxLength));
+            SpoutName.Write(
+                names[slot],
+                registry.Slice(slot * SpoutName.SlotLength, SpoutName.SlotLength)
+            );
         }
 
-        if (count < slots)
+        if (names.Count < slots)
         {
-            registry[count * SpoutName.MaxLength] = 0;
+            registry[names.Count * SpoutName.SlotLength] = 0;
         }
     }
 
     private static int ReadMaxSenders()
     {
-        using RegistryKey? key = Registry.CurrentUser.OpenSubKey(@"Software\Leading Edge\Spout");
-        return key?.GetValue("MaxSenders") is int value && value > 0 ? value : DefaultMaxSenders;
+        using RegistryKey? key = Registry.CurrentUser.OpenSubKey(SettingsKey);
+        return key?.GetValue("MaxSenders") is int and > 0 and var value ? value : DefaultMaxSenders;
     }
 }

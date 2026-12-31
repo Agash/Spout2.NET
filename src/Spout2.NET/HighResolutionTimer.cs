@@ -1,77 +1,86 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
-using Windows.Win32;
-using Windows.Win32.Foundation;
+using Microsoft.Win32.SafeHandles;
+using Spout2.NET.Native;
 
 namespace Spout2.NET;
 
-// A waitable timer with sub-millisecond resolution (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION). A plain
-// sleep or timer on Windows waits whole timer ticks, 15.6 ms by default, which would add up to a
-// frame of latency to every received frame.
-internal static unsafe class HighResolutionTimer
+// A Windows timer finer than a millisecond. Other timers and sleeps wait whole ticks, 15.6 ms unless some program asks
+// for less, which would add up to a frame of latency to every received one.
+internal sealed class HighResolutionTimer : IDisposable
 {
-    private const uint TimerAllAccess = 0x1F0003;
+    // SAFETY: the timer is open until Dispose, a wait keeps the other handle open by its caller's promise, and what the
+    // calls read are locals.
+    private const uint Infinite = uint.MaxValue;
 
-    public static SafeHandle Create()
+    private readonly SafeWaitHandle _timer;
+
+    public HighResolutionTimer()
     {
-        SafeHandle timer = Win32.CreateWaitableTimerEx(
-            null,
-            null,
-            Win32.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TimerAllAccess
-        );
-        if (timer.IsInvalid)
+        unsafe
         {
-            timer.Dispose();
-            throw new SpoutException(
-                "A high-resolution timer could not be created.",
-                new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError())
+            nint timer = NativeMethods.CreateWaitableTimerExW(
+                lpTimerAttributes: null,
+                lpTimerName: null,
+                NativeMethods.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                NativeMethods.TIMER_ALL_ACCESS
             );
-        }
-
-        return timer;
-    }
-
-    // Waits for the interval, returning early when cancelled.
-    public static void Wait(
-        SafeHandle timer,
-        TimeSpan interval,
-        CancellationToken cancellationToken
-    )
-    {
-        // A negative due time is relative, in 100 ns units.
-        long due = -Math.Max(1, interval.Ticks);
-        if (!Win32.SetWaitableTimerEx(timer, in due, 0, null, null, null, 0))
-        {
-            throw new SpoutException(
-                "The high-resolution timer could not be set.",
-                new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError())
-            );
-        }
-
-        // Both handles waited on directly: a WaitHandle over the timer, and the array WaitAny takes,
-        // would be allocated for every frame.
-        SafeHandle cancel = cancellationToken.WaitHandle.SafeWaitHandle;
-        bool timerHeld = false;
-        bool cancelHeld = false;
-        try
-        {
-            timer.DangerousAddRef(ref timerHeld);
-            cancel.DangerousAddRef(ref cancelHeld);
-            HANDLE* handles = stackalloc HANDLE[2];
-            handles[0] = (HANDLE)timer.DangerousGetHandle();
-            handles[1] = (HANDLE)cancel.DangerousGetHandle();
-            _ = Win32.WaitForMultipleObjects(2, handles, false, uint.MaxValue);
-        }
-        finally
-        {
-            if (cancelHeld)
+            if (timer == 0)
             {
-                cancel.DangerousRelease();
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
             }
 
-            if (timerHeld)
+            _timer = new SafeWaitHandle(timer, ownsHandle: true);
+        }
+    }
+
+    // Waits until one of the handles is signalled, for a time at most.
+    public static void WaitAny(SafeWaitHandle first, SafeWaitHandle second, TimeSpan limit) =>
+        WaitAny(first, second, (uint)Math.Min(limit.TotalMilliseconds, int.MaxValue));
+
+    // Waits for the time, or less when the other handle is signalled.
+    public void Wait(TimeSpan time, SafeWaitHandle interrupt)
+    {
+        unsafe
+        {
+            // Negative counts from now.
+            long due = -time.Ticks;
+            if (
+                NativeMethods.SetWaitableTimerEx(
+                    _timer.DangerousGetHandle(),
+                    &due,
+                    0,
+                    pfnCompletionRoutine: null,
+                    lpArgToCompletionRoutine: null,
+                    WakeContext: null,
+                    0
+                ) == 0
+            )
             {
-                timer.DangerousRelease();
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+            }
+        }
+
+        WaitAny(_timer, interrupt, Infinite);
+    }
+
+    public void Dispose() => _timer.Dispose();
+
+    private static void WaitAny(SafeWaitHandle first, SafeWaitHandle second, uint milliseconds)
+    {
+        unsafe
+        {
+            nint* handles = stackalloc nint[]
+            {
+                first.DangerousGetHandle(),
+                second.DangerousGetHandle(),
+            };
+            if (
+                NativeMethods.WaitForMultipleObjects(2, handles, 0, milliseconds)
+                == NativeMethods.WAIT_FAILED
+            )
+            {
+                throw new InvalidOperationException("The wait for a frame failed.");
             }
         }
     }
