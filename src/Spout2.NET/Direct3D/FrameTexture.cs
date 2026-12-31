@@ -105,10 +105,13 @@ internal sealed class FrameTexture<TTexture> : IDisposable
     // Copies the frame into another texture of the library's, on Direct3D 11.
     public void CopyTo(FrameTexture<TTexture> destination)
     {
+        bool isApplications = View.IsLocked;
         using (UseDirect3D())
         {
             _device.Direct3D.Copy(Direct3D, destination.Direct3D);
         }
+
+        ThrowIfNotReturned(isApplications);
 
         if (!_device.IsOrderedWithDirect3D11)
         {
@@ -131,10 +134,13 @@ internal sealed class FrameTexture<TTexture> : IDisposable
             );
         }
 
+        bool isApplications = View.IsLocked;
         using (UseDirect3D())
         {
             _device.Direct3D.Read(Direct3D, Shape, destination, rowStride);
         }
+
+        ThrowIfNotReturned(isApplications);
     }
 
     public void Dispose()
@@ -144,6 +150,14 @@ internal sealed class FrameTexture<TTexture> : IDisposable
     }
 
     private Direct3DUse UseDirect3D() => new(View);
+
+    private void ThrowIfNotReturned(bool isApplications)
+    {
+        if (isApplications && !View.IsLocked)
+        {
+            throw new SpoutException("The frame could not be handed back to OpenGL.");
+        }
+    }
 
     // Takes the texture from the application's API for as long as Direct3D 11 works on it.
     private readonly ref struct Direct3DUse : IDisposable
@@ -159,12 +173,6 @@ internal sealed class FrameTexture<TTexture> : IDisposable
             }
         }
 
-        public void Dispose()
-        {
-            if (_view?.TryLock() == false)
-            {
-                throw new SpoutException("The frame could not be handed back to OpenGL.");
-            }
-        }
+        public void Dispose() => _ = _view?.TryLock();
     }
 }

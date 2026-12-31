@@ -7,15 +7,14 @@ namespace Spout2.NET;
 
 // A Windows timer finer than a millisecond. Other timers and sleeps wait whole ticks, 15.6 ms unless some program asks
 // for less, which would add up to a frame of latency to every received one.
-internal sealed class HighResolutionTimer : IDisposable
+internal sealed class HighResolutionTimer : WaitHandle
 {
-    // SAFETY: the timer is open until Dispose, a wait keeps the other handle open by its caller's promise, and what the
-    // calls read are locals.
-    private const uint Infinite = uint.MaxValue;
+    // SAFETY: the timer is open until Dispose, and what the calls read are locals.
+    private readonly WaitHandle[] _signals;
+    private readonly WaitHandle[] _others;
 
-    private readonly SafeWaitHandle _timer;
-
-    public HighResolutionTimer()
+    // Every wait ends early when the interrupt is signalled.
+    public HighResolutionTimer(WaitHandle interrupt)
     {
         unsafe
         {
@@ -30,16 +29,14 @@ internal sealed class HighResolutionTimer : IDisposable
                 throw new Win32Exception(Marshal.GetLastPInvokeError());
             }
 
-            _timer = new SafeWaitHandle(timer, ownsHandle: true);
+            SafeWaitHandle = new SafeWaitHandle(timer, ownsHandle: true);
         }
+
+        _signals = [this, interrupt];
+        _others = [interrupt, interrupt];
     }
 
-    // Waits until one of the handles is signalled, for a time at most.
-    public static void WaitAny(SafeWaitHandle first, SafeWaitHandle second, TimeSpan limit) =>
-        WaitAny(first, second, (uint)Math.Min(limit.TotalMilliseconds, int.MaxValue));
-
-    // Waits for the time, or less when the other handle is signalled.
-    public void Wait(TimeSpan time, SafeWaitHandle interrupt)
+    public void Wait(TimeSpan time)
     {
         unsafe
         {
@@ -47,7 +44,7 @@ internal sealed class HighResolutionTimer : IDisposable
             long due = -time.Ticks;
             if (
                 NativeMethods.SetWaitableTimerEx(
-                    _timer.DangerousGetHandle(),
+                    SafeWaitHandle.DangerousGetHandle(),
                     &due,
                     0,
                     pfnCompletionRoutine: null,
@@ -61,27 +58,13 @@ internal sealed class HighResolutionTimer : IDisposable
             }
         }
 
-        WaitAny(_timer, interrupt, Infinite);
+        _ = WaitAny(_signals);
     }
 
-    public void Dispose() => _timer.Dispose();
-
-    private static void WaitAny(SafeWaitHandle first, SafeWaitHandle second, uint milliseconds)
+    // Waits for another signal instead, for a time at most.
+    public void WaitFor(WaitHandle signal, TimeSpan limit)
     {
-        unsafe
-        {
-            nint* handles = stackalloc nint[]
-            {
-                first.DangerousGetHandle(),
-                second.DangerousGetHandle(),
-            };
-            if (
-                NativeMethods.WaitForMultipleObjects(2, handles, 0, milliseconds)
-                == NativeMethods.WAIT_FAILED
-            )
-            {
-                throw new InvalidOperationException("The wait for a frame failed.");
-            }
-        }
+        _others[0] = signal;
+        _ = WaitAny(_others, limit);
     }
 }

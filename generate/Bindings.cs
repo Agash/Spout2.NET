@@ -90,7 +90,6 @@ sealed record Bindings
                 "ReleaseMutex",
                 "SetWaitableTimerEx",
                 "UnmapViewOfFile",
-                "WaitForMultipleObjects",
                 "WaitForSingleObject",
             ],
             ["opengl32"] =
@@ -166,7 +165,6 @@ sealed record Bindings
             "GL_NEAREST",
             "TIMER_ALL_ACCESS",
             "WAIT_ABANDONED",
-            "WAIT_FAILED",
             "WAIT_OBJECT_0",
         ],
     };

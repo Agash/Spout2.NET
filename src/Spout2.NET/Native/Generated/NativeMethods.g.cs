@@ -15,8 +15,6 @@ internal static class NativeMethods
 
     public const int FILE_MAP_READ = 0x0004;
 
-    public const uint WAIT_FAILED = 0xFFFFFFFFU;
-
     public const uint WAIT_OBJECT_0 = 0x00000000U;
 
     public const uint WAIT_ABANDONED = 0x00000080U;
@@ -68,10 +66,6 @@ internal static class NativeMethods
     /// <safety>Every pointer is one the documentation of the function allows, and stays valid for the call.</safety>
     [DllImport("kernel32", CallingConvention = CallingConvention.StdCall, ExactSpelling = true, SetLastError = true)]
     public static extern unsafe nint CreateWaitableTimerExW(void* lpTimerAttributes, char* lpTimerName, uint dwFlags, uint dwDesiredAccess);
-
-    /// <safety>Every pointer is one the documentation of the function allows, and stays valid for the call.</safety>
-    [DllImport("kernel32", CallingConvention = CallingConvention.StdCall, ExactSpelling = true)]
-    public static extern unsafe uint WaitForMultipleObjects(uint nCount, nint* lpHandles, int bWaitAll, uint dwMilliseconds);
 
     /// <safety>Every pointer is one the documentation of the function allows, and stays valid for the call.</safety>
     [DllImport("kernel32", CallingConvention = CallingConvention.StdCall, ExactSpelling = true)]

@@ -395,7 +395,7 @@ public sealed class SpoutReceiver<TTexture> : IDisposable
                 cancellationToken,
                 _disposing.Token
             );
-            using HighResolutionTimer timer = new();
+            using HighResolutionTimer timer = new(stopping.Token.WaitHandle);
             while (!stopping.IsCancellationRequested)
             {
                 WaitForNext(timer, Deliver(handler), stopping.Token);
@@ -457,20 +457,13 @@ public sealed class SpoutReceiver<TTexture> : IDisposable
             && _connection?.OpenSync() is { } sync
         )
         {
-            HighResolutionTimer.WaitAny(
-                sync.SafeWaitHandle,
-                cancellationToken.WaitHandle.SafeWaitHandle,
-                _options.ReconnectInterval
-            );
+            timer.WaitFor(sync, _options.ReconnectInterval);
             return;
         }
 
         TimeSpan interval = _connection is null
             ? _options.ReconnectInterval
             : _options.PollInterval;
-        timer.Wait(
-            last == Delivery.Uncounted ? _options.UncountedFrameInterval : interval,
-            cancellationToken.WaitHandle.SafeWaitHandle
-        );
+        timer.Wait(last == Delivery.Uncounted ? _options.UncountedFrameInterval : interval);
     }
 }
